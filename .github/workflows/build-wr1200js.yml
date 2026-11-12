@@ -1,0 +1,136 @@
+name: Build WR1200JS OpenWrt 25.12.6
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-wr1200js.yml"
+  workflow_dispatch:
+    inputs:
+      luci:
+        description: "LuCI 網頁管理介面"
+        type: boolean
+        required: true
+        default: true
+      chinese:
+        description: "中文介面"
+        type: boolean
+        required: true
+        default: true
+      tailscale:
+        description: "Tailscale（遠程 LAN / Exit Node）"
+        type: boolean
+        required: true
+        default: true
+      wireguard:
+        description: "WireGuard"
+        type: boolean
+        required: true
+        default: true
+      ddns:
+        description: "DDNS"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wr1200js-firmware
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      IB_URL: https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst
+      IB_SHA256: 4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5
+      PROFILE: youhua_wr1200js
+      # For the first push-triggered build, include the complete recommended set.
+      ADD_LUCI: ${{ github.event_name != 'workflow_dispatch' || inputs.luci }}
+      ADD_CHINESE: ${{ github.event_name != 'workflow_dispatch' || inputs.chinese }}
+      ADD_TAILSCALE: ${{ github.event_name != 'workflow_dispatch' || inputs.tailscale }}
+      ADD_WIREGUARD: ${{ github.event_name != 'workflow_dispatch' || inputs.wireguard }}
+      ADD_DDNS: ${{ github.event_name != 'workflow_dispatch' || inputs.ddns }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd xz-utils curl
+
+      - name: Download and verify OpenWrt ImageBuilder
+        run: |
+          curl -fL --retry 3 "$IB_URL" -o imagebuilder.tar.zst
+          echo "$IB_SHA256  imagebuilder.tar.zst" | sha256sum -c -
+          mkdir imagebuilder
+          tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
+
+      - name: Confirm WR1200JS profile
+        working-directory: imagebuilder
+        run: |
+          make info | tee ../profiles.txt
+          grep -q "$PROFILE" ../profiles.txt || {
+            echo "::error::Profile $PROFILE is not present in this ImageBuilder."
+            exit 1
+          }
+
+      - name: Build firmware
+        working-directory: imagebuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACKAGES=""
+
+          if [[ "$ADD_LUCI" == "true" ]]; then
+            PACKAGES="$PACKAGES luci"
+          fi
+          if [[ "$ADD_CHINESE" == "true" ]]; then
+            PACKAGES="$PACKAGES luci-i18n-base-zh-cn"
+          fi
+          if [[ "$ADD_TAILSCALE" == "true" ]]; then
+            PACKAGES="$PACKAGES tailscale kmod-tun"
+          fi
+          if [[ "$ADD_WIREGUARD" == "true" ]]; then
+            PACKAGES="$PACKAGES wireguard-tools kmod-wireguard luci-proto-wireguard"
+          fi
+          if [[ "$ADD_DDNS" == "true" ]]; then
+            PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
+          fi
+
+          echo "Selected packages: $PACKAGES"
+          make image PROFILE="$PROFILE" PACKAGES="$PACKAGES"
+
+      - name: Check image size and generate checksums
+        working-directory: imagebuilder
+        run: |
+          set -euo pipefail
+          IMAGE="$(find bin/targets/ramips/mt7621 -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | head -n 1)"
+          test -n "$IMAGE" || { echo "::error::sysupgrade image not found"; exit 1; }
+          SIZE="$(stat -c%s "$IMAGE")"
+          LIMIT=$((16064 * 1024))
+          echo "Image: $IMAGE"
+          echo "Size: $SIZE bytes"
+          if [ "$SIZE" -gt "$LIMIT" ]; then
+            echo "::error::Image exceeds the WR1200JS 16064 KiB flash image limit."
+            exit 1
+          fi
+          cd "$(dirname "$IMAGE")"
+          sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nImage size: %s bytes\n' "$PROFILE" "$SIZE" > BUILD-INFO.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WR1200JS-OpenWrt-25.12.6
+          path: |
+            imagebuilder/bin/targets/ramips/mt7621/*squashfs-sysupgrade.bin
+            imagebuilder/bin/targets/ramips/mt7621/sha256sums.txt
+            imagebuilder/bin/targets/ramips/mt7621/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 14
