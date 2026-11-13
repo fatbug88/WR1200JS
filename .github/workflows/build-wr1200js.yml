@@ -134,7 +134,7 @@ jobs:
             PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
           fi
           if [[ "$ADD_PASSWALL" == "true" ]]; then
-            PACKAGES="$PACKAGES luci-app-passwall"
+            PACKAGES="$PACKAGES luci-app-passwall luci-i18n-passwall-zh-cn"
             case "$PASSWALL_CORE" in
               xray) PACKAGES="$PACKAGES xray-core" ;;
               sing-box) PACKAGES="$PACKAGES sing-box" ;;
