@@ -17,11 +17,6 @@ on:
         type: boolean
         required: true
         default: true
-      tailscale:
-        description: "Tailscale（遠程 LAN / Exit Node）"
-        type: boolean
-        required: true
-        default: true
       wireguard:
         description: "WireGuard"
         type: boolean
@@ -32,6 +27,19 @@ on:
         type: boolean
         required: true
         default: true
+      passwall:
+        description: "PassWall 原版"
+        type: boolean
+        required: true
+        default: true
+      passwall_core:
+        description: "PassWall 代理核心（Xray 較省空間；sing-box 較大）"
+        type: choice
+        required: true
+        default: xray
+        options:
+          - xray
+          - sing-box
 
 permissions:
   contents: read
@@ -48,12 +56,12 @@ jobs:
       IB_URL: https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst
       IB_SHA256: 4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5
       PROFILE: youhua_wr1200js
-      # For the first push-triggered build, include the complete recommended set.
       ADD_LUCI: ${{ github.event_name != 'workflow_dispatch' || inputs.luci }}
       ADD_CHINESE: ${{ github.event_name != 'workflow_dispatch' || inputs.chinese }}
-      ADD_TAILSCALE: ${{ github.event_name != 'workflow_dispatch' || inputs.tailscale }}
       ADD_WIREGUARD: ${{ github.event_name != 'workflow_dispatch' || inputs.wireguard }}
       ADD_DDNS: ${{ github.event_name != 'workflow_dispatch' || inputs.ddns }}
+      ADD_PASSWALL: ${{ github.event_name != 'workflow_dispatch' || inputs.passwall }}
+      PASSWALL_CORE: ${{ github.event_name != 'workflow_dispatch' && 'xray' || inputs.passwall_core }}
 
     steps:
       - name: Checkout repository
@@ -71,14 +79,40 @@ jobs:
           mkdir imagebuilder
           tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
 
-      - name: Confirm WR1200JS profile
+      - name: Confirm WR1200JS profile and package architecture
         working-directory: imagebuilder
         run: |
+          set -euo pipefail
           make info | tee ../profiles.txt
           grep -q "$PROFILE" ../profiles.txt || {
             echo "::error::Profile $PROFILE is not present in this ImageBuilder."
             exit 1
           }
+          ARCH="$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"/\1/p' .config)"
+          test "$ARCH" = "mipsel_24kc" || {
+            echo "::error::Unexpected package architecture: $ARCH"
+            exit 1
+          }
+          echo "Confirmed package architecture: $ARCH"
+
+      - name: Configure PassWall APK feeds
+        if: env.ADD_PASSWALL == 'true'
+        working-directory: imagebuilder
+        run: |
+          set -euo pipefail
+          ARCH="mipsel_24kc"
+          BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-25.12/$ARCH"
+          mkdir -p keys
+          curl -fL --retry 3 https://sourceforge.net/projects/openwrt-passwall-build/files/apk.pub -o keys/passwall.pub
+          test -s keys/passwall.pub
+          grep -q "BEGIN PUBLIC KEY" keys/passwall.pub || {
+            echo "::error::PassWall APK public key download is not a PEM public key."
+            exit 1
+          }
+          printf '%s\n' \
+            "$BASE/passwall_luci/packages.adb" \
+            "$BASE/passwall_packages/packages.adb" >> repositories
+          echo "PassWall APK feeds configured for $ARCH"
 
       - name: Build firmware
         working-directory: imagebuilder
@@ -93,17 +127,23 @@ jobs:
           if [[ "$ADD_CHINESE" == "true" ]]; then
             PACKAGES="$PACKAGES luci-i18n-base-zh-cn"
           fi
-          if [[ "$ADD_TAILSCALE" == "true" ]]; then
-            PACKAGES="$PACKAGES tailscale kmod-tun"
-          fi
           if [[ "$ADD_WIREGUARD" == "true" ]]; then
             PACKAGES="$PACKAGES wireguard-tools kmod-wireguard luci-proto-wireguard"
           fi
           if [[ "$ADD_DDNS" == "true" ]]; then
             PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
           fi
+          if [[ "$ADD_PASSWALL" == "true" ]]; then
+            PACKAGES="$PACKAGES luci-app-passwall"
+            case "$PASSWALL_CORE" in
+              xray) PACKAGES="$PACKAGES xray-core" ;;
+              sing-box) PACKAGES="$PACKAGES sing-box" ;;
+              *) echo "::error::Unsupported PassWall core: $PASSWALL_CORE"; exit 1 ;;
+            esac
+          fi
 
-          echo "Selected packages: $PACKAGES"
+          echo "Selected packages:$PACKAGES"
+          echo "PassWall core: $PASSWALL_CORE"
           make image PROFILE="$PROFILE" PACKAGES="$PACKAGES"
 
       - name: Check image size and generate checksums
@@ -113,21 +153,25 @@ jobs:
           IMAGE="$(find bin/targets/ramips/mt7621 -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | head -n 1)"
           test -n "$IMAGE" || { echo "::error::sysupgrade image not found"; exit 1; }
           SIZE="$(stat -c%s "$IMAGE")"
+          SIZE_KIB="$(awk -v s="$SIZE" 'BEGIN { printf "%.2f", s/1024 }')"
           LIMIT=$((16064 * 1024))
           echo "Image: $IMAGE"
-          echo "Size: $SIZE bytes"
+          echo "Size: $SIZE bytes ($SIZE_KIB KiB)"
+          echo "Limit: 16064 KiB"
           if [ "$SIZE" -gt "$LIMIT" ]; then
-            echo "::error::Image exceeds the WR1200JS 16064 KiB flash image limit."
+            echo "::error::Image is $SIZE_KIB KiB and exceeds the WR1200JS 16064 KiB flash image limit."
             exit 1
           fi
           cd "$(dirname "$IMAGE")"
           sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nImage size: %s bytes\n' "$PROFILE" "$SIZE" > BUILD-INFO.txt
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nPassWall: %s\nPassWall core: %s\nTailscale: removed\nSquashFS: ImageBuilder default (not changed)\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
+            "$PROFILE" "$ADD_PASSWALL" "$PASSWALL_CORE" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
+          cat BUILD-INFO.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WR1200JS-OpenWrt-25.12.6
+          name: WR1200JS-OpenWrt-25.12.6-PassWall
           path: |
             imagebuilder/bin/targets/ramips/mt7621/*squashfs-sysupgrade.bin
             imagebuilder/bin/targets/ramips/mt7621/sha256sums.txt
