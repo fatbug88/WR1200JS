@@ -85,7 +85,15 @@ jobs:
             echo "::error::Unexpected package architecture: $ARCH"
             exit 1
           }
-          grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS=|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=|CONFIG_TARGET_SQUASHFS_COMPRESSION=' .config || true
+          # Use the largest supported SquashFS block size for better compression.
+          # This can increase decompression/cache RAM use, so ZRAM is enabled in this build.
+          if grep -q '^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=' .config; then
+            sed -i 's/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=.*/CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024/' .config
+          else
+            echo 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024' >> .config
+          fi
+          echo "SquashFS settings:"
+          grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS=|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=|CONFIG_SQUASHFS_XZ=' .config || true
           echo "Confirmed profile=$PROFILE architecture=$ARCH"
 
       - name: Build firmware
@@ -134,7 +142,7 @@ jobs:
           fi
           cd "$(dirname "$IMAGE")"
           sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: official ImageBuilder profile defaults (compression settings logged in build)\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: 1024 KiB block size; compressor follows official kernel/ImageBuilder support\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
             "$PROFILE" "$ADD_WIREGUARD" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
           cat BUILD-INFO.txt
 
