@@ -1,4 +1,4 @@
-name: Build WR1200JS OpenWrt 25.12.6
+name: Build WR1200JS OpenWrt 25.12.6 WG ZRAM
 
 on:
   push:
@@ -27,19 +27,11 @@ on:
         type: boolean
         required: true
         default: true
-      passwall:
-        description: "PassWall 原版"
+      zram:
+        description: "ZRAM 壓縮記憶體及 Swap"
         type: boolean
         required: true
         default: true
-      passwall_core:
-        description: "PassWall 代理核心（Xray 較省空間；sing-box 較大）"
-        type: choice
-        required: true
-        default: xray
-        options:
-          - xray
-          - sing-box
 
 permissions:
   contents: read
@@ -60,8 +52,7 @@ jobs:
       ADD_CHINESE: ${{ github.event_name != 'workflow_dispatch' || inputs.chinese }}
       ADD_WIREGUARD: ${{ github.event_name != 'workflow_dispatch' || inputs.wireguard }}
       ADD_DDNS: ${{ github.event_name != 'workflow_dispatch' || inputs.ddns }}
-      ADD_PASSWALL: ${{ github.event_name != 'workflow_dispatch' || inputs.passwall }}
-      PASSWALL_CORE: ${{ github.event_name != 'workflow_dispatch' && 'xray' || inputs.passwall_core }}
+      ADD_ZRAM: ${{ github.event_name != 'workflow_dispatch' || inputs.zram }}
 
     steps:
       - name: Checkout repository
@@ -74,12 +65,13 @@ jobs:
 
       - name: Download and verify OpenWrt ImageBuilder
         run: |
+          set -euo pipefail
           curl -fL --retry 3 "$IB_URL" -o imagebuilder.tar.zst
           echo "$IB_SHA256  imagebuilder.tar.zst" | sha256sum -c -
           mkdir imagebuilder
           tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
 
-      - name: Confirm WR1200JS profile and package architecture
+      - name: Confirm WR1200JS profile, architecture and SquashFS settings
         working-directory: imagebuilder
         run: |
           set -euo pipefail
@@ -93,26 +85,8 @@ jobs:
             echo "::error::Unexpected package architecture: $ARCH"
             exit 1
           }
-          echo "Confirmed package architecture: $ARCH"
-
-      - name: Configure PassWall APK feeds
-        if: env.ADD_PASSWALL == 'true'
-        working-directory: imagebuilder
-        run: |
-          set -euo pipefail
-          ARCH="mipsel_24kc"
-          BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-25.12/$ARCH"
-          mkdir -p keys
-          curl -fL --retry 3 https://sourceforge.net/projects/openwrt-passwall-build/files/apk.pub -o keys/passwall.pub
-          test -s keys/passwall.pub
-          grep -q "BEGIN PUBLIC KEY" keys/passwall.pub || {
-            echo "::error::PassWall APK public key download is not a PEM public key."
-            exit 1
-          }
-          printf '%s\n' \
-            "$BASE/passwall_luci/packages.adb" \
-            "$BASE/passwall_packages/packages.adb" >> repositories
-          echo "PassWall APK feeds configured for $ARCH"
+          grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS=|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=|CONFIG_TARGET_SQUASHFS_COMPRESSION=' .config || true
+          echo "Confirmed profile=$PROFILE architecture=$ARCH"
 
       - name: Build firmware
         working-directory: imagebuilder
@@ -133,17 +107,13 @@ jobs:
           if [[ "$ADD_DDNS" == "true" ]]; then
             PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
           fi
-          if [[ "$ADD_PASSWALL" == "true" ]]; then
-            PACKAGES="$PACKAGES luci-app-passwall luci-i18n-passwall-zh-cn"
-            case "$PASSWALL_CORE" in
-              xray) PACKAGES="$PACKAGES xray-core" ;;
-              sing-box) PACKAGES="$PACKAGES sing-box" ;;
-              *) echo "::error::Unsupported PassWall core: $PASSWALL_CORE"; exit 1 ;;
-            esac
+          if [[ "$ADD_ZRAM" == "true" ]]; then
+            PACKAGES="$PACKAGES kmod-zram zram-swap"
           fi
 
           echo "Selected packages:$PACKAGES"
-          echo "PassWall core: $PASSWALL_CORE"
+          echo "PassWall: removed"
+          echo "Tailscale: removed"
           make image PROFILE="$PROFILE" PACKAGES="$PACKAGES"
 
       - name: Check image size and generate checksums
@@ -164,14 +134,14 @@ jobs:
           fi
           cd "$(dirname "$IMAGE")"
           sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nPassWall: %s\nPassWall core: %s\nTailscale: removed\nSquashFS: ImageBuilder default (not changed)\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
-            "$PROFILE" "$ADD_PASSWALL" "$PASSWALL_CORE" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: official ImageBuilder profile defaults (compression settings logged in build)\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
+            "$PROFILE" "$ADD_WIREGUARD" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
           cat BUILD-INFO.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WR1200JS-OpenWrt-25.12.6-PassWall
+          name: WR1200JS-OpenWrt-25.12.6-WG-ZRAM
           path: |
             imagebuilder/bin/targets/ramips/mt7621/*squashfs-sysupgrade.bin
             imagebuilder/bin/targets/ramips/mt7621/sha256sums.txt
