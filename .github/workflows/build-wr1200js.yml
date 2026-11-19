@@ -1,4 +1,4 @@
-name: Build WR1200JS OpenWrt 25.12.6 WG ZRAM
+name: Build WR1200JS OpenWrt 25.12.6 WG ZRAM QR
 
 on:
   push:
@@ -18,7 +18,12 @@ on:
         required: true
         default: true
       wireguard:
-        description: "WireGuard"
+        description: "WireGuard VPN"
+        type: boolean
+        required: true
+        default: true
+      qrcode:
+        description: "QR Code 工具（qrencode）"
         type: boolean
         required: true
         default: true
@@ -51,6 +56,7 @@ jobs:
       ADD_LUCI: ${{ github.event_name != 'workflow_dispatch' || inputs.luci }}
       ADD_CHINESE: ${{ github.event_name != 'workflow_dispatch' || inputs.chinese }}
       ADD_WIREGUARD: ${{ github.event_name != 'workflow_dispatch' || inputs.wireguard }}
+      ADD_QRCODE: ${{ github.event_name != 'workflow_dispatch' || inputs.qrcode }}
       ADD_DDNS: ${{ github.event_name != 'workflow_dispatch' || inputs.ddns }}
       ADD_ZRAM: ${{ github.event_name != 'workflow_dispatch' || inputs.zram }}
 
@@ -85,8 +91,6 @@ jobs:
             echo "::error::Unexpected package architecture: $ARCH"
             exit 1
           }
-          # Use the largest supported SquashFS block size for better compression.
-          # This can increase decompression/cache RAM use, so ZRAM is enabled in this build.
           if grep -q '^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=' .config; then
             sed -i 's/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=.*/CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024/' .config
           else
@@ -112,6 +116,9 @@ jobs:
           if [[ "$ADD_WIREGUARD" == "true" ]]; then
             PACKAGES="$PACKAGES wireguard-tools kmod-wireguard luci-proto-wireguard"
           fi
+          if [[ "$ADD_QRCODE" == "true" ]]; then
+            PACKAGES="$PACKAGES qrencode"
+          fi
           if [[ "$ADD_DDNS" == "true" ]]; then
             PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
           fi
@@ -120,8 +127,8 @@ jobs:
           fi
 
           echo "Selected packages:$PACKAGES"
-          echo "PassWall: removed"
-          echo "Tailscale: removed"
+          echo "PassWall: excluded"
+          echo "Tailscale: excluded"
           make image PROFILE="$PROFILE" PACKAGES="$PACKAGES"
 
       - name: Check image size and generate checksums
@@ -142,14 +149,14 @@ jobs:
           fi
           cd "$(dirname "$IMAGE")"
           sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: 1024 KiB block size; compressor follows official kernel/ImageBuilder support\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
-            "$PROFILE" "$ADD_WIREGUARD" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nQR Code (qrencode): %s\nDDNS: %s\nZRAM: %s\nPassWall: excluded\nTailscale: excluded\nSquashFS: 1024 KiB block size setting; verify effective compression in build log\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
+            "$PROFILE" "$ADD_WIREGUARD" "$ADD_QRCODE" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
           cat BUILD-INFO.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WR1200JS-OpenWrt-25.12.6-WG-ZRAM
+          name: WR1200JS-OpenWrt-25.12.6-WG-ZRAM-QR
           path: |
             imagebuilder/bin/targets/ramips/mt7621/*squashfs-sysupgrade.bin
             imagebuilder/bin/targets/ramips/mt7621/sha256sums.txt
