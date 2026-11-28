@@ -1,165 +1,149 @@
-name: Build WR1200JS OpenWrt 25.12.6 WG ZRAM QR
+name: Build WR1200JS OpenWrt main
 
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/build-wr1200js.yml"
+      - ".config"
+      - "diy-part1.sh"
+      - "diy-part2.sh"
   workflow_dispatch:
     inputs:
-      luci:
-        description: "LuCI 網頁管理介面"
+      ssh:
+        description: "Enable SSH debug"
         type: boolean
-        required: true
-        default: true
-      chinese:
-        description: "中文介面"
-        type: boolean
-        required: true
-        default: true
-      wireguard:
-        description: "WireGuard VPN"
-        type: boolean
-        required: true
-        default: true
-      qrcode:
-        description: "QR Code 工具（qrencode）"
-        type: boolean
-        required: true
-        default: true
-      ddns:
-        description: "DDNS"
-        type: boolean
-        required: true
-        default: true
-      zram:
-        description: "ZRAM 壓縮記憶體及 Swap"
-        type: boolean
-        required: true
-        default: true
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: wr1200js-firmware
+  group: wr1200js-openwrt-main
   cancel-in-progress: false
+
+env:
+  REPO_URL: https://github.com/openwrt/openwrt.git
+  REPO_BRANCH: main
+  CONFIG_FILE: .config
+  DIY_P1_SH: diy-part1.sh
+  DIY_P2_SH: diy-part2.sh
+  TZ: Asia/Shanghai
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      IB_URL: https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/openwrt-imagebuilder-25.12.6-ramips-mt7621.Linux-x86_64.tar.zst
-      IB_SHA256: 4c8b3874b686077372839bc246d5f40e822a0082747dfbb181940e158089c2d5
-      PROFILE: youhua_wr1200js
-      ADD_LUCI: ${{ github.event_name != 'workflow_dispatch' || inputs.luci }}
-      ADD_CHINESE: ${{ github.event_name != 'workflow_dispatch' || inputs.chinese }}
-      ADD_WIREGUARD: ${{ github.event_name != 'workflow_dispatch' || inputs.wireguard }}
-      ADD_QRCODE: ${{ github.event_name != 'workflow_dispatch' || inputs.qrcode }}
-      ADD_DDNS: ${{ github.event_name != 'workflow_dispatch' || inputs.ddns }}
-      ADD_ZRAM: ${{ github.event_name != 'workflow_dispatch' || inputs.zram }}
+    timeout-minutes: 360
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install host tools
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y zstd xz-utils curl
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget \
+            qemu-utils coreutils subversion ccache ecj fastjar \
+            libelf-dev libdw-dev xmlto xxd
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir
+          sudo chown "$USER:$GROUPS" /workdir
 
-      - name: Download and verify OpenWrt ImageBuilder
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -hT
+
+      - name: Clone OpenWrt main
+        working-directory: /workdir
         run: |
           set -euo pipefail
-          curl -fL --retry 3 "$IB_URL" -o imagebuilder.tar.zst
-          echo "$IB_SHA256  imagebuilder.tar.zst" | sha256sum -c -
-          mkdir imagebuilder
-          tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
+          git clone --depth=1 --branch "$REPO_BRANCH" "$REPO_URL" openwrt
+          ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
 
-      - name: Confirm WR1200JS profile, architecture and SquashFS settings
-        working-directory: imagebuilder
+      - name: Load custom feeds
         run: |
           set -euo pipefail
-          make info | tee ../profiles.txt
-          grep -q "$PROFILE" ../profiles.txt || {
-            echo "::error::Profile $PROFILE is not present in this ImageBuilder."
-            exit 1
-          }
-          ARCH="$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"/\1/p' .config)"
-          test "$ARCH" = "mipsel_24kc" || {
-            echo "::error::Unexpected package architecture: $ARCH"
-            exit 1
-          }
-          if grep -q '^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=' .config; then
-            sed -i 's/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=.*/CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024/' .config
-          else
-            echo 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024' >> .config
-          fi
-          echo "SquashFS settings:"
-          grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS=|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=|CONFIG_SQUASHFS_XZ=' .config || true
-          echo "Confirmed profile=$PROFILE architecture=$ARCH"
+          if [[ -e "$FEEDS_CONF" ]]; then mv "$FEEDS_CONF" openwrt/feeds.conf.default; fi
+          chmod +x "$DIY_P1_SH"
+          cd openwrt
+          "$GITHUB_WORKSPACE/$DIY_P1_SH"
 
-      - name: Build firmware
-        working-directory: imagebuilder
-        shell: bash
+      - name: Update and install feeds
         run: |
           set -euo pipefail
-          PACKAGES=""
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
 
-          if [[ "$ADD_LUCI" == "true" ]]; then
-            PACKAGES="$PACKAGES luci"
-          fi
-          if [[ "$ADD_CHINESE" == "true" ]]; then
-            PACKAGES="$PACKAGES luci-i18n-base-zh-cn"
-          fi
-          if [[ "$ADD_WIREGUARD" == "true" ]]; then
-            PACKAGES="$PACKAGES wireguard-tools kmod-wireguard luci-proto-wireguard"
-          fi
-          if [[ "$ADD_QRCODE" == "true" ]]; then
-            PACKAGES="$PACKAGES qrencode"
-          fi
-          if [[ "$ADD_DDNS" == "true" ]]; then
-            PACKAGES="$PACKAGES ddns-scripts ddns-scripts-services luci-app-ddns"
-          fi
-          if [[ "$ADD_ZRAM" == "true" ]]; then
-            PACKAGES="$PACKAGES kmod-zram zram-swap"
-          fi
-
-          echo "Selected packages:$PACKAGES"
-          echo "PassWall: excluded"
-          echo "Tailscale: excluded"
-          make image PROFILE="$PROFILE" PACKAGES="$PACKAGES"
-
-      - name: Check image size and generate checksums
-        working-directory: imagebuilder
+      - name: Load custom configuration
         run: |
           set -euo pipefail
-          IMAGE="$(find bin/targets/ramips/mt7621 -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | head -n 1)"
-          test -n "$IMAGE" || { echo "::error::sysupgrade image not found"; exit 1; }
-          SIZE="$(stat -c%s "$IMAGE")"
-          SIZE_KIB="$(awk -v s="$SIZE" 'BEGIN { printf "%.2f", s/1024 }')"
-          LIMIT=$((16064 * 1024))
-          echo "Image: $IMAGE"
-          echo "Size: $SIZE bytes ($SIZE_KIB KiB)"
-          echo "Limit: 16064 KiB"
-          if [ "$SIZE" -gt "$LIMIT" ]; then
-            echo "::error::Image is $SIZE_KIB KiB and exceeds the WR1200JS 16064 KiB flash image limit."
+          if [[ -e files ]]; then mv files openwrt/files; fi
+          if [[ -e "$CONFIG_FILE" ]]; then mv "$CONFIG_FILE" openwrt/.config; else
+            echo "::error::Missing $CONFIG_FILE"
             exit 1
           fi
-          cd "$(dirname "$IMAGE")"
-          sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nQR Code (qrencode): %s\nDDNS: %s\nZRAM: %s\nPassWall: excluded\nTailscale: excluded\nSquashFS: 1024 KiB block size setting; verify effective compression in build log\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \
-            "$PROFILE" "$ADD_WIREGUARD" "$ADD_QRCODE" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
-          cat BUILD-INFO.txt
+          chmod +x "$DIY_P2_SH"
+          cd openwrt
+          "$GITHUB_WORKSPACE/$DIY_P2_SH"
 
-      - name: Upload firmware artifact
+      - name: Enable WR1200JS configuration
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          grep -q '^CONFIG_TARGET_ramips=y' .config || echo 'CONFIG_TARGET_ramips=y' >> .config
+          grep -q '^CONFIG_TARGET_ramips_mt7621=y' .config || echo 'CONFIG_TARGET_ramips_mt7621=y' >> .config
+          grep -q '^CONFIG_TARGET_MULTI_PROFILE=y' .config || echo 'CONFIG_TARGET_MULTI_PROFILE=y' >> .config
+          make defconfig
+          grep -E 'CONFIG_TARGET.*youhua.*wr1200js|CONFIG_TARGET_DEVICE.*WR1200JS' .config || true
+
+      - name: Download packages
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          make download -j"$(nproc)" V=s
+          find dl -size -1024c -delete
+
+      - name: Compile firmware
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          export CCACHE_DIR=/workdir/.ccache
+          export CCACHE_MAXSIZE=2G
+          make -j"$(nproc)" V=s || make -j1 V=s
+
+      - name: Collect firmware and checksums
+        id: collect
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          mapfile -t IMAGES < <(find bin/targets/ramips/mt7621 -type f -name '*wr1200js*sysupgrade*' -o -type f -name '*youhua*sysupgrade*' 2>/dev/null)
+          if [[ "${#IMAGES[@]}" -eq 0 ]]; then
+            echo "::error::No WR1200JS sysupgrade image found"
+            find bin/targets/ramips/mt7621 -maxdepth 1 -type f -printf '%f\n' | sort
+            exit 1
+          fi
+          cd bin/targets/ramips/mt7621
+          sha256sum "$(basename "${IMAGES[0]}")" > WR1200JS-SHA256SUMS.txt
+          cat WR1200JS-SHA256SUMS.txt
+
+      - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: WR1200JS-OpenWrt-25.12.6-WG-ZRAM-QR
+          name: WR1200JS-OpenWrt-main
           path: |
-            imagebuilder/bin/targets/ramips/mt7621/*squashfs-sysupgrade.bin
-            imagebuilder/bin/targets/ramips/mt7621/sha256sums.txt
-            imagebuilder/bin/targets/ramips/mt7621/BUILD-INFO.txt
+            openwrt/bin/targets/ramips/mt7621/*wr1200js*
+            openwrt/bin/targets/ramips/mt7621/*youhua*
+            openwrt/bin/targets/ramips/mt7621/*factory*
+            openwrt/bin/targets/ramips/mt7621/*sysupgrade*
+            openwrt/bin/targets/ramips/mt7621/*sha256sums*
+            openwrt/bin/targets/ramips/mt7621/WR1200JS-SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
