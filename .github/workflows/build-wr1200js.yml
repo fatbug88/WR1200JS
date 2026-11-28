@@ -26,6 +26,7 @@ concurrency:
 env:
   REPO_URL: https://github.com/openwrt/openwrt.git
   REPO_BRANCH: main
+  FEEDS_CONF: feeds.conf.default
   CONFIG_FILE: .config
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
@@ -124,7 +125,7 @@ jobs:
         working-directory: openwrt
         run: |
           set -euo pipefail
-          mapfile -t IMAGES < <(find bin/targets/ramips/mt7621 -type f -name '*wr1200js*sysupgrade*' -o -type f -name '*youhua*sysupgrade*' 2>/dev/null)
+          mapfile -t IMAGES < <(find bin/targets/ramips/mt7621 -type f \( -name '*wr1200js*sysupgrade*' -o -name '*youhua*sysupgrade*' \) 2>/dev/null)
           if [[ "${#IMAGES[@]}" -eq 0 ]]; then
             echo "::error::No WR1200JS sysupgrade image found"
             find bin/targets/ramips/mt7621 -maxdepth 1 -type f -printf '%f\n' | sort
