@@ -140,7 +140,7 @@ jobs:
           fi
           cd "$(dirname "$IMAGE")"
           sha256sum *squashfs-sysupgrade.bin > sha256sums.txt
-          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: 1024 KiB block size; compressor follows official kernel/ImageBuilder support\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' \\
+          printf 'Device: YouHua WR1200JS\nOpenWrt: 25.12.6\nProfile: %s\nWireGuard: %s\nDDNS: %s\nZRAM: %s\nPassWall: removed\nTailscale: removed\nSquashFS: 1024 KiB block size; official xz compression\nImage size: %s bytes (%s KiB)\nFlash image limit: 16064 KiB\n' "$PROFILE" "$ADD_WIREGUARD" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
             "$PROFILE" "$ADD_WIREGUARD" "$ADD_DDNS" "$ADD_ZRAM" "$SIZE" "$SIZE_KIB" > BUILD-INFO.txt
           cat BUILD-INFO.txt
 
